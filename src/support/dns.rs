@@ -164,11 +164,13 @@ impl DnsTarget {
 
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.claim_uid == other.claim_uid
-            && self.secret_namespace == other.secret_namespace
             && self.zone == other.zone
-            && self.secret_name == other.secret_name
             && match (&self.provider, &other.provider) {
-                (DnsProvider::Api(a), DnsProvider::Api(b)) => a.provider == b.provider,
+                (DnsProvider::Api(a), DnsProvider::Api(b)) => {
+                    a.provider == b.provider
+                        && self.secret_namespace == other.secret_namespace
+                        && self.secret_name == other.secret_name
+                }
                 (DnsProvider::Uns(_), DnsProvider::Uns(_)) => true,
                 _ => false,
             }
