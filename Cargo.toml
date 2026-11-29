@@ -10,6 +10,7 @@ async-trait = "0.1"
 envy = "0.4"
 futures = "0.3"
 hex = "0.4"
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 http = "1"
 idna = "1.1"
 ipnet = "2"

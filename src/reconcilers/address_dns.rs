@@ -1,11 +1,10 @@
 use crate::{
     crds::IngressGroup,
     error::{OperatorError, Result},
-    support::dns::{DnsProvider, DnsState, DnsTarget, Records},
+    support::dns::{DnsProvider, DnsState, DnsTarget, RecordSet, Records},
 };
 use ech_k8s::{K8sClient, NodeState, Reconciler};
 use serde::Serialize;
-use serde_json::json;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Serialize)]
@@ -76,9 +75,13 @@ impl Reconciler for AddressDnsReconciler {
                         .map(ToString::to_string),
                 );
                 let entries = records.entry(name.clone()).or_default();
-                entries.retain(|record| record["type"] != kind);
+                entries.retain(|record| record.kind != kind);
                 if !values.is_empty() {
-                    entries.push(json!({"type": kind, "ttl": target.ttl, "values": values}));
+                    entries.push(RecordSet {
+                        kind: kind.into(),
+                        ttl: target.ttl as u64,
+                        values,
+                    });
                 }
             }
             state.update_records(records);

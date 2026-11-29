@@ -71,7 +71,7 @@ impl PruneDnsReconciler {
                 && let Some(pem) = data.get("current.ech")
                 && let Ok(config) = EchConfig::new(&pem.0)
             {
-                configs.insert(cover, config.0);
+                configs.insert(cover, config.record());
             }
         }
         for state in &mut states {
@@ -86,29 +86,21 @@ impl PruneDnsReconciler {
                 }
                 for record in entries
                     .iter_mut()
-                    .filter(|record| record["type"] == "A" || record["type"] == "AAAA")
+                    .filter(|record| record.kind == "A" || record.kind == "AAAA")
                 {
-                    if let Some(values) = record["values"].as_array_mut() {
-                        values.retain(|value| {
-                            value.as_str().is_some_and(|ip| addresses.contains(ip))
-                        });
-                    }
+                    record.values.retain(|ip| addresses.contains(ip));
                 }
-                entries.retain(|record| match record["type"].as_str() {
-                    Some("A" | "AAAA") => record["values"]
-                        .as_array()
-                        .is_some_and(|values| !values.is_empty()),
-                    Some("HTTPS") => domains
+                entries.retain(|record| match record.kind.as_str() {
+                    "A" | "AAAA" => !record.values.is_empty(),
+                    "HTTPS" => domains
                         .get(&state.target.domain)
                         .and_then(|cover| configs.get(cover))
-                        .is_some_and(|config| {
-                            record["value"]["svcparams"]["ech"].as_str() == Some(config.as_str())
-                        }),
+                        .is_some_and(|config| record.values == BTreeSet::from([config.clone()])),
                     _ => true,
                 });
                 entries
                     .iter()
-                    .any(|record| record["type"] == "A" || record["type"] == "AAAA")
+                    .any(|record| record.kind == "A" || record.kind == "AAAA")
             });
             if state.update_records(records) {
                 state.draining = true;

@@ -106,6 +106,10 @@ impl BackendUrl {
 pub(crate) struct EchConfig(pub(crate) String);
 
 impl EchConfig {
+    pub(crate) fn record(&self) -> String {
+        format!("1 . alpn=h2,http/1.1 ech=\"{}\"", self.0)
+    }
+
     pub(crate) fn new(pem: &[u8]) -> Result<Self, OperatorError> {
         let text = std::str::from_utf8(pem)
             .map_err(|_| OperatorError::Config("invalid ECH PEM".into()))?;

@@ -3,14 +3,14 @@ use crate::{
     error::{OperatorError, Result},
     support::{
         components::{BundleComponent, EchComponent},
-        dns::{DnsProvider, DnsState},
+        dns::{DnsProvider, DnsState, RecordSet},
         haproxy::EchConfig,
     },
 };
 use ech_k8s::{Component, K8sClient, NodeState, Reconciler};
 use k8s_openapi::api::core::v1::Secret;
 use serde::Serialize;
-use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Serialize)]
 pub(crate) struct DnsReconciler;
@@ -26,7 +26,7 @@ impl Reconciler for DnsReconciler {
             return Ok(NodeState::Pending);
         }
         let domains = group.ech_domains()?;
-        let mut configs = std::collections::BTreeMap::new();
+        let mut configs = BTreeMap::new();
         if !domains.is_empty() {
             let nodes = group.edge_nodes(client).await?;
             let Some(node) = nodes.first() else {
@@ -47,20 +47,24 @@ impl Reconciler for DnsReconciler {
                         .ok_or_else(|| {
                             OperatorError::Config(format!("HAProxy bundle has no {file}"))
                         })?;
-                    configs.insert(cover.clone(), EchConfig::new(&pem.0)?.0);
+                    configs.insert(cover.clone(), EchConfig::new(&pem.0)?.record());
                 }
             }
         }
         for state in &mut states {
             let mut records = state.records.clone();
             for entries in records.values_mut() {
-                entries.retain(|record| record["type"] != "HTTPS");
+                entries.retain(|record| record.kind != "HTTPS");
                 if let Some(ech) = domains
                     .get(&state.target.domain)
                     .and_then(|cover| configs.get(cover))
-                    .filter(|_| matches!(state.target.provider, DnsProvider::Octodns(_)))
+                    .filter(|_| matches!(state.target.provider, DnsProvider::Api(_)))
                 {
-                    entries.push(json!({"type": "HTTPS", "ttl": state.target.ttl, "value": {"svcpriority": 1, "targetname": ".", "svcparams": {"alpn": ["h2", "http/1.1"], "ech": ech}}}));
+                    entries.push(RecordSet {
+                        kind: "HTTPS".into(),
+                        ttl: state.target.ttl as u64,
+                        values: BTreeSet::from([ech.clone()]),
+                    });
                 }
             }
             state.update_records(records);
