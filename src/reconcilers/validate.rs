@@ -33,6 +33,7 @@ impl Reconciler for ValidateReconciler {
                 "at least one host block is required".into(),
             ));
         }
+        group.uns_host()?;
         for host in hosts {
             if host.domains.is_empty() {
                 return Err(OperatorError::Config("host block requires domains".into()));

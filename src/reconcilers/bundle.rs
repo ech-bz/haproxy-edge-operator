@@ -45,6 +45,7 @@ impl Reconciler for BundleReconciler {
         let mut sources = BTreeMap::new();
         let mut ech_keys = None;
         let covers = group.ech_covers()?;
+        let uns_host = group.uns_host()?;
         let mut host_acls = String::new();
         let mut has_exact = false;
         let mut conditions = Vec::new();
@@ -62,6 +63,9 @@ impl Reconciler for BundleReconciler {
                 }
             }
             let mut alternatives = Vec::new();
+            if uns_host == Some(index) {
+                alternatives.push("node_ip_host".into());
+            }
             if !exact.is_empty() {
                 has_exact = true;
                 let names = exact.join(" ");
@@ -99,8 +103,16 @@ impl Reconciler for BundleReconciler {
         if !has_exact && !host_acls.is_empty() {
             host_acls.push_str("  acl exact_host always_false\n");
         }
-        let routing = |tls: bool| {
+        let routing = |tls: bool, ip: &str| {
             let mut rules = host_acls.clone();
+            if uns_host.is_some() {
+                writeln!(
+                    rules,
+                    "  acl node_ip_host req.hdr(host),field(1,:) -i -- {}",
+                    quote(ip)
+                )
+                .unwrap();
+            }
             for (index, (host, route)) in routes.iter().enumerate() {
                 let backend = if tls || route.redirect.is_some() {
                     format!("route_{index}")
@@ -272,7 +284,7 @@ frontend http
                     }
                 }
             }
-            config.push_str(&routing(false));
+            config.push_str(&routing(false, &ip));
             config.push_str(&backends);
             for (index, (_, route)) in routes.iter().enumerate() {
                 if let Some(redirect) = &route.redirect {
@@ -359,7 +371,7 @@ frontend http
                 config.push_str(r#"  http-request set-header X-Forwarded-For "%[req.hdr(X-Forwarded-For)], %[src]" if { req.hdr(X-Forwarded-For) -m found }
   http-request set-header X-Forwarded-For %[src] unless { req.hdr(X-Forwarded-For) -m found }
 "#);
-                config.push_str(&routing(true));
+                config.push_str(&routing(true, &ip));
                 for (index, (_, route)) in routes.iter().enumerate() {
                     let Some(url) = &route.url else {
                         continue;

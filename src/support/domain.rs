@@ -109,6 +109,24 @@ impl IngressGroupHosts {
 }
 
 impl IngressGroup {
+    pub(crate) fn uns_host(&self) -> Result<Option<usize>> {
+        let mut selected = None;
+        for (index, host) in self.spec.hosts.iter().enumerate() {
+            for domain in &host.domains {
+                if DomainName::is_uns(&DomainName::new(domain)?.0) {
+                    if selected.replace(index).is_some() {
+                        return Err(OperatorError::Config(
+                            "UNS domains must share one host block because clients connect by IP"
+                                .into(),
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(selected)
+    }
+
     pub(crate) fn ech_covers(&self) -> Result<std::collections::BTreeSet<String>> {
         self.spec
             .hosts
