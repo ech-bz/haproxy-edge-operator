@@ -8,6 +8,10 @@ use super::{DnsProvider, DnsState, RecordSet, Records};
 use crate::error::{OperatorError, Result};
 use async_trait::async_trait;
 use ech_k8s::{K8sClient, NodeState};
+use hickory_resolver::proto::{
+    rr::{RData, RecordType},
+    serialize::binary::BinEncodable,
+};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -78,6 +82,42 @@ pub(super) struct Entry {
     value: String,
     ttl: u64,
     proxied: bool,
+}
+
+impl RecordSet {
+    fn matches(&self, entries: &[Entry]) -> Result<bool> {
+        if entries
+            .iter()
+            .any(|entry| entry.ttl != self.ttl || entry.proxied)
+        {
+            return Ok(false);
+        }
+        let canonical = |value: &str| -> Result<Vec<u8>> {
+            if !matches!(self.kind.as_str(), "HTTPS" | "SVCB") {
+                return Ok(value.as_bytes().to_vec());
+            }
+            let RData::SVCB(mut record) = RData::try_from_str(RecordType::SVCB, value)
+                .map_err(|_| OperatorError::Config(format!("invalid DNS {} RDATA", self.kind)))?
+            else {
+                unreachable!()
+            };
+            record.target_name = record.target_name.to_lowercase();
+            record.svc_params.sort_by_key(|(key, _)| u16::from(*key));
+            record
+                .to_bytes()
+                .map_err(|_| OperatorError::Config(format!("invalid DNS {} RDATA", self.kind)))
+        };
+        let actual = entries
+            .iter()
+            .map(|entry| canonical(&entry.value))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let desired = self
+            .values
+            .iter()
+            .map(|value| canonical(value))
+            .collect::<Result<BTreeSet<_>>>()?;
+        Ok(actual == desired)
+    }
 }
 
 impl Entry {
@@ -228,24 +268,17 @@ impl<T: RecordProvider> Provider for T {
                 record,
                 current,
             };
-            if data_change.record.values.is_empty() {
-                changes.extend([data_change, marker_change]);
+            let ordered = if data_change.record.values.is_empty() {
+                [data_change, marker_change]
             } else {
-                changes.extend([marker_change, data_change]);
+                [marker_change, data_change]
+            };
+            for change in ordered {
+                if !change.record.matches(&change.current)? {
+                    changes.push(change);
+                }
             }
         }
-        changes.retain(|change| {
-            change
-                .current
-                .iter()
-                .any(|entry| entry.ttl != change.record.ttl || entry.proxied)
-                || change
-                    .current
-                    .iter()
-                    .map(|entry| entry.value.clone())
-                    .collect::<BTreeSet<_>>()
-                    != change.record.values
-        });
         Ok(Plan { changes, ttl })
     }
 
@@ -261,18 +294,15 @@ impl<T: RecordProvider> Provider for T {
         }
         for change in &plan.changes {
             let actual = self.read(zone, &change.name, &change.record.kind).await?;
-            if actual
-                .iter()
-                .map(|entry| entry.value.clone())
-                .collect::<BTreeSet<_>>()
-                != change.record.values
-                || actual
-                    .iter()
-                    .any(|entry| entry.ttl != change.record.ttl || entry.proxied)
-            {
+            if !change.record.matches(&actual)? {
+                let name = if change.name.is_empty() {
+                    zone.to_string()
+                } else {
+                    format!("{}.{zone}", change.name)
+                };
                 return Err(OperatorError::Config(format!(
-                    "DNS {}.{zone} {} does not match the requested RRSet",
-                    change.name, change.record.kind
+                    "DNS {name} {} does not match the requested RRSet",
+                    change.record.kind
                 )));
             }
         }
