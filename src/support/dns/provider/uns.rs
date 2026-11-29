@@ -27,6 +27,7 @@ sol! {
     function get(string key, uint256 tokenId) external view returns (string);
     function set(string key, string value, uint256 tokenId) external;
     function isApprovedOrOwner(address spender, uint256 tokenId) external view returns (bool);
+    function ownerOf(uint256 tokenId) external view returns (address);
 }
 
 const UNS_RPC: &str = "https://mainnet.base.org";
@@ -207,6 +208,11 @@ impl Provider for Uns {
                 .call("eth_getTransactionReceipt", json!([transaction.hash]))
                 .await?;
             if receipt.is_null() {
+                tracing::info!(
+                    domain = %transaction.domain,
+                    hash = %transaction.hash,
+                    "waiting for UNS transaction receipt"
+                );
                 if rpc
                     .call("eth_getTransactionByHash", json!([transaction.hash]))
                     .await?
@@ -230,10 +236,16 @@ impl Provider for Uns {
             let block = quantity(&receipt["blockNumber"])?;
             let head = quantity(&rpc.call("eth_blockNumber", json!([])).await?)?;
             if head.saturating_sub(block) + 1 < u128::from(2_u64) {
+                tracing::info!(
+                    domain = %transaction.domain,
+                    hash = %transaction.hash,
+                    "waiting for UNS transaction confirmations"
+                );
                 return Ok((NodeState::Pending, plan.ttl));
             }
             let success = quantity(&receipt["status"])? == 1;
             let tx_hash = transaction.hash.clone();
+            let domain = transaction.domain.clone();
             journal.transaction = None;
             secret.data = Some(BTreeMap::from([(
                 "state.json".into(),
@@ -255,6 +267,7 @@ impl Provider for Uns {
                     "UNS transaction {tx_hash} reverted"
                 )));
             }
+            tracing::info!(%domain, hash = %tx_hash, "UNS transaction confirmed");
             return Ok((NodeState::Pending, plan.ttl));
         }
         let names: BTreeSet<_> = records.keys().chain(previous.keys()).collect();
@@ -289,6 +302,7 @@ impl Provider for Uns {
             if current_ips.as_ref() == Some(&desired) {
                 continue;
             }
+            tracing::info!(%domain, addresses = ?desired, "updating UNS dns.A");
             if desired.is_empty() {
                 let owned = previous.record_values(Some(name), &["A"]);
                 if current_ips.as_ref() != Some(&owned) {
@@ -307,8 +321,12 @@ impl Provider for Uns {
                 )
                 .await?
             {
+                let owner = rpc
+                    .contract(ownerOfCall { tokenId: token_id }, "owner")
+                    .await?;
                 return Err(OperatorError::Config(format!(
-                    "UNS signer is not authorized for {domain}"
+                    "UNS signer {} is not authorized for {domain}; owner is {owner}",
+                    signer.address()
                 )));
             }
             let input = setCall {
@@ -370,7 +388,15 @@ impl Provider for Uns {
                 .replace(&journal_name, &PostParams::default(), &secret)
                 .await
             {
-                Ok(_) => return Ok((NodeState::Pending, plan.ttl)),
+                Ok(_) => {
+                    let transaction = journal.transaction.as_ref().unwrap();
+                    tracing::info!(
+                        domain = %transaction.domain,
+                        hash = %transaction.hash,
+                        "UNS transaction saved for submission"
+                    );
+                    return Ok((NodeState::Pending, plan.ttl));
+                }
                 Err(kube::Error::Api(status)) if status.code == 409 => {
                     return Ok((NodeState::Pending, plan.ttl));
                 }

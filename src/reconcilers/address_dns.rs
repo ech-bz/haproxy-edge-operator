@@ -60,6 +60,12 @@ impl Reconciler for AddressDnsReconciler {
                 }
             }
             if addresses.is_empty() {
+                tracing::info!(
+                    domain = %target.domain,
+                    nodes = nodes.len(),
+                    tls,
+                    "waiting for an applied HAProxy bundle before publishing addresses"
+                );
                 state.target = target;
                 pending = true;
                 continue;
