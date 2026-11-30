@@ -18,7 +18,11 @@ impl Reconciler for AddressDnsReconciler {
     type Error = OperatorError;
 
     async fn reconcile(&self, client: &K8sClient, group: &IngressGroup) -> Result<NodeState> {
-        let targets = DnsTarget::new(client, group, &self.state_namespace).await?;
+        let targets = match DnsTarget::new(client, group, &self.state_namespace).await {
+            Ok(targets) => targets,
+            Err(OperatorError::Throttled(_)) => return Ok(NodeState::Ready),
+            Err(error) => return Err(error),
+        };
         if targets.is_empty() {
             return Ok(NodeState::Ready);
         }

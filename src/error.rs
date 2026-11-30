@@ -4,6 +4,8 @@ use thiserror::Error;
 pub(crate) enum OperatorError {
     #[error("{0}")]
     Config(String),
+    #[error("DNS provider is throttled (retry after {0}s)")]
+    Throttled(u64),
     #[error(transparent)]
     Kube(#[from] kube::Error),
     #[error(transparent)]

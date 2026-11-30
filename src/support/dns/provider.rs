@@ -327,6 +327,15 @@ impl Http {
         if method == Method::GET && missing.contains(&status) {
             return Ok(None);
         }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            return Err(OperatorError::Throttled(retry));
+        }
         if !status.is_success() {
             return Err(OperatorError::Config(format!(
                 "{label} DNS {method}: HTTP {status}"

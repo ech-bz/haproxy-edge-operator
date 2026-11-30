@@ -27,12 +27,11 @@ impl PruneDnsReconciler {
         if states.is_empty() {
             return Ok(NodeState::Ready);
         }
-        let desired = if deleting {
-            DnsTarget::new(client, group, &self.state_namespace)
-                .await
-                .unwrap_or_default()
-        } else {
-            DnsTarget::new(client, group, &self.state_namespace).await?
+        let desired = match DnsTarget::new(client, group, &self.state_namespace).await {
+            Ok(desired) => desired,
+            Err(OperatorError::Throttled(_)) => return Ok(NodeState::Ready),
+            Err(error) if !deleting => return Err(error),
+            Err(_) => Vec::new(),
         };
         for state in &mut states {
             if let Some(target) = desired.iter().find(|target| state.target.matches(target)) {

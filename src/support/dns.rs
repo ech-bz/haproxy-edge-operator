@@ -275,13 +275,28 @@ impl DnsState {
                 continue;
             }
             let mut provider = registry.create(&state.target.provider)?;
-            let plan = provider.plan(state).await?;
+            let plan = match provider.plan(state).await {
+                Ok(plan) => plan,
+                Err(OperatorError::Throttled(_)) => {
+                    pending = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if !state.synced || plan.changed() {
                 state.synced = false;
                 state.cache_until = state.cache_until.max(timestamp()? + plan.ttl);
                 Self::store(states, client, group).await?;
             }
-            let (outcome, effective_ttl) = provider.apply(&states[index], &plan, client).await?;
+            let applied = provider.apply(&states[index], &plan, client).await;
+            let (outcome, effective_ttl) = match applied {
+                Ok(applied) => applied,
+                Err(OperatorError::Throttled(_)) => {
+                    pending = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let state = &mut states[index];
             if !state.synced {
                 state.cache_until = state.cache_until.max(timestamp()? + effective_ttl);
