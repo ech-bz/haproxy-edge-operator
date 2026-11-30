@@ -313,41 +313,63 @@ impl<T: RecordProvider> Provider for T {
 struct Http;
 
 impl Http {
+    fn throttled(status: StatusCode, body: &str) -> bool {
+        if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 420 {
+            return true;
+        }
+        let body = body.to_ascii_lowercase();
+        ["throttled", "rate limit", "too many requests"]
+            .iter()
+            .any(|marker| body.contains(marker))
+    }
+
+    fn describe(error: &(dyn std::error::Error + 'static)) -> String {
+        let mut out = error.to_string();
+        let mut current = error.source();
+        while let Some(source) = current {
+            out.push_str(": ");
+            out.push_str(&source.to_string());
+            current = source.source();
+        }
+        out
+    }
+
     async fn send(
         label: &str,
         method: &Method,
         request: RequestBuilder,
         missing: &[StatusCode],
     ) -> Result<Option<Vec<u8>>> {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| OperatorError::Config(format!("{label} DNS {method}: request failed")))?;
+        let response = request.send().await.map_err(|error| {
+            OperatorError::Config(format!("{label} DNS {method}: {}", Self::describe(&error)))
+        })?;
         let status = response.status();
         if method == Method::GET && missing.contains(&status) {
             return Ok(None);
         }
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            let retry = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0);
+        let retry = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let bytes = response.bytes().await.map_err(|error| {
+            OperatorError::Config(format!(
+                "{label} DNS: incomplete response: {}",
+                Self::describe(&error)
+            ))
+        })?;
+        let body = String::from_utf8_lossy(&bytes);
+        if Self::throttled(status, &body) {
             return Err(OperatorError::Throttled(retry));
         }
         if !status.is_success() {
+            let detail: String = body.chars().take(200).collect();
             return Err(OperatorError::Config(format!(
-                "{label} DNS {method}: HTTP {status}"
+                "{label} DNS {method}: HTTP {status}: {detail}"
             )));
         }
-        Ok(Some(
-            response
-                .bytes()
-                .await
-                .map_err(|_| OperatorError::Config(format!("{label} DNS: incomplete response")))?
-                .to_vec(),
-        ))
+        Ok(Some(bytes.to_vec()))
     }
 
     async fn json(

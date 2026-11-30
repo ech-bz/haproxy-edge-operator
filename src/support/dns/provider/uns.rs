@@ -64,12 +64,21 @@ impl Rpc {
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
             .send()
             .await
-            .map_err(|_| OperatorError::Config(format!("UNS {method}: request failed")))?
+            .map_err(|error| {
+                OperatorError::Config(format!("UNS {method}: {}", super::Http::describe(&error)))
+            })?
             .error_for_status()
-            .map_err(|_| OperatorError::Config(format!("UNS {method}: HTTP failure")))?
+            .map_err(|error| {
+                OperatorError::Config(format!("UNS {method}: {}", super::Http::describe(&error)))
+            })?
             .json()
             .await
-            .map_err(|_| OperatorError::Config(format!("UNS {method}: invalid response")))?;
+            .map_err(|error| {
+                OperatorError::Config(format!(
+                    "UNS {method}: invalid response: {}",
+                    super::Http::describe(&error)
+                ))
+            })?;
         if result.get("error").is_some() || result.get("result").is_none() {
             return Err(OperatorError::Config(format!("UNS {method}: RPC failure")));
         }
