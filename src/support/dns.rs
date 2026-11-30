@@ -87,6 +87,7 @@ impl DnsTarget {
         client: &K8sClient,
         group: &IngressGroup,
         state_namespace: &str,
+        known: &[DnsState],
     ) -> Result<Vec<Self>> {
         let registry = Registry::new()?;
         let requested = group.domains()?;
@@ -139,7 +140,19 @@ impl DnsTarget {
                 .map_err(|_| OperatorError::Config("invalid DNS provider.json".into()))?;
                 DnsProvider::Api(provider)
             };
-            let zone = registry.create(&provider)?.zone(&domain).await?;
+            let claim_uid = claim
+                .uid()
+                .ok_or_else(|| OperatorError::Config("DomainClaim has no UID".into()))?;
+            let zone = match known.iter().find(|state| {
+                state.target.claim_uid == claim_uid
+                    && state.target.domain == domain
+                    && state.target.secret_name == credentials.name
+                    && state.target.secret_namespace == credentials.namespace
+                    && state.target.same_provider(&provider)
+            }) {
+                Some(state) => state.target.zone.clone(),
+                None => registry.create(&provider)?.zone(&domain).await?,
+            };
             if !DomainName::is_valid(&zone)
                 || (domain != zone && !domain.ends_with(&format!(".{zone}")))
             {
@@ -150,9 +163,7 @@ impl DnsTarget {
                 domain,
                 secret_name: credentials.name.clone(),
                 secret_namespace: credentials.namespace.clone(),
-                claim_uid: claim
-                    .uid()
-                    .ok_or_else(|| OperatorError::Config("DomainClaim has no UID".into()))?,
+                claim_uid,
                 provider,
                 ttl: claim.spec.ttl.unwrap_or(300),
                 state_namespace: state_namespace.into(),
@@ -162,17 +173,24 @@ impl DnsTarget {
         Ok(targets)
     }
 
+    pub(crate) fn same_provider(&self, provider: &DnsProvider) -> bool {
+        match (&self.provider, provider) {
+            (DnsProvider::Api(a), DnsProvider::Api(b)) => a.provider == b.provider,
+            (DnsProvider::Uns(_), DnsProvider::Uns(_)) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.claim_uid == other.claim_uid
             && self.zone == other.zone
-            && match (&self.provider, &other.provider) {
-                (DnsProvider::Api(a), DnsProvider::Api(b)) => {
-                    a.provider == b.provider
-                        && self.secret_namespace == other.secret_namespace
+            && self.same_provider(&other.provider)
+            && match &other.provider {
+                DnsProvider::Api(_) => {
+                    self.secret_namespace == other.secret_namespace
                         && self.secret_name == other.secret_name
                 }
-                (DnsProvider::Uns(_), DnsProvider::Uns(_)) => true,
-                _ => false,
+                DnsProvider::Uns(_) => true,
             }
     }
 }
@@ -266,6 +284,7 @@ impl DnsState {
         Self::store(states, client, group).await?;
         let mut pending = false;
         for index in 0..states.len() {
+            let now = timestamp()?;
             let state = &mut states[index];
             if state.records.is_empty()
                 && state.previous.is_empty()
@@ -274,7 +293,29 @@ impl DnsState {
             {
                 continue;
             }
+            if state.synced
+                && !state.draining
+                && state.records == state.previous
+                && now < state.cache_until
+            {
+                continue;
+            }
             let mut provider = registry.create(&state.target.provider)?;
+            if now >= state.cache_until {
+                match provider.zone(&state.target.domain).await {
+                    Ok(zone) => {
+                        if zone != state.target.zone {
+                            state.target.zone = zone;
+                            state.synced = false;
+                        }
+                    }
+                    Err(OperatorError::Throttled(_)) => {
+                        pending = true;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             let plan = match provider.plan(state).await {
                 Ok(plan) => plan,
                 Err(OperatorError::Throttled(_)) => {

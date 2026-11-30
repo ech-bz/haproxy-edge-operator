@@ -27,7 +27,7 @@ impl PruneDnsReconciler {
         if states.is_empty() {
             return Ok(NodeState::Ready);
         }
-        let desired = match DnsTarget::new(client, group, &self.state_namespace).await {
+        let desired = match DnsTarget::new(client, group, &self.state_namespace, &states).await {
             Ok(desired) => desired,
             Err(OperatorError::Throttled(_)) => return Ok(NodeState::Ready),
             Err(error) if !deleting => return Err(error),
