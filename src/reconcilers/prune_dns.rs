@@ -29,7 +29,7 @@ impl PruneDnsReconciler {
         }
         let desired = match DnsTarget::new(client, group, &self.state_namespace, &states).await {
             Ok(desired) => desired,
-            Err(OperatorError::Throttled(_)) => return Ok(NodeState::Ready),
+            Err(error) if error.deferred() => return Ok(NodeState::Ready),
             Err(error) if !deleting => return Err(error),
             Err(_) => Vec::new(),
         };

@@ -6,6 +6,8 @@ pub(crate) enum OperatorError {
     Config(String),
     #[error("DNS provider is throttled (retry after {0}s)")]
     Throttled(u64),
+    #[error("DNS provider is temporarily unavailable: {0}")]
+    Deferred(String),
     #[error(transparent)]
     Kube(#[from] kube::Error),
     #[error(transparent)]
@@ -18,6 +20,12 @@ pub(crate) enum OperatorError {
     Leader(#[from] kube_lease_manager::LeaseManagerError),
     #[error(transparent)]
     Metadata(#[from] ech_k8s::CrMetaError),
+}
+
+impl OperatorError {
+    pub(crate) fn deferred(&self) -> bool {
+        matches!(self, Self::Throttled(_) | Self::Deferred(_))
+    }
 }
 
 impl From<String> for OperatorError {

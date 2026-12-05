@@ -21,7 +21,7 @@ impl Reconciler for AddressDnsReconciler {
         let mut states = DnsState::load(client, group).await?;
         let targets = match DnsTarget::new(client, group, &self.state_namespace, &states).await {
             Ok(targets) => targets,
-            Err(OperatorError::Throttled(_)) => return Ok(NodeState::Ready),
+            Err(error) if error.deferred() => return Ok(NodeState::Ready),
             Err(error) => return Err(error),
         };
         if targets.is_empty() {

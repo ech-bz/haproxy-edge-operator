@@ -341,7 +341,7 @@ impl Http {
         missing: &[StatusCode],
     ) -> Result<Option<Vec<u8>>> {
         let response = request.send().await.map_err(|error| {
-            OperatorError::Config(format!("{label} DNS {method}: {}", Self::describe(&error)))
+            OperatorError::Deferred(format!("{label} DNS {method}: {}", Self::describe(&error)))
         })?;
         let status = response.status();
         if method == Method::GET && missing.contains(&status) {
@@ -354,7 +354,7 @@ impl Http {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(0);
         let bytes = response.bytes().await.map_err(|error| {
-            OperatorError::Config(format!(
+            OperatorError::Deferred(format!(
                 "{label} DNS: incomplete response: {}",
                 Self::describe(&error)
             ))
@@ -365,9 +365,11 @@ impl Http {
         }
         if !status.is_success() {
             let detail: String = body.chars().take(200).collect();
-            return Err(OperatorError::Config(format!(
-                "{label} DNS {method}: HTTP {status}: {detail}"
-            )));
+            let message = format!("{label} DNS {method}: HTTP {status}: {detail}");
+            if status.is_server_error() {
+                return Err(OperatorError::Deferred(message));
+            }
+            return Err(OperatorError::Config(message));
         }
         Ok(Some(bytes.to_vec()))
     }

@@ -309,7 +309,7 @@ impl DnsState {
                             state.synced = false;
                         }
                     }
-                    Err(OperatorError::Throttled(_)) => {
+                    Err(error) if error.deferred() => {
                         pending = true;
                         continue;
                     }
@@ -318,7 +318,7 @@ impl DnsState {
             }
             let plan = match provider.plan(state).await {
                 Ok(plan) => plan,
-                Err(OperatorError::Throttled(_)) => {
+                Err(error) if error.deferred() => {
                     pending = true;
                     continue;
                 }
@@ -332,7 +332,7 @@ impl DnsState {
             let applied = provider.apply(&states[index], &plan, client).await;
             let (outcome, effective_ttl) = match applied {
                 Ok(applied) => applied,
-                Err(OperatorError::Throttled(_)) => {
+                Err(error) if error.deferred() => {
                     pending = true;
                     continue;
                 }
