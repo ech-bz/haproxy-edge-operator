@@ -40,6 +40,7 @@ impl PruneDnsReconciler {
         }
         if states.iter().any(|state| !state.synced || state.draining)
             && DnsState::sync(&mut states, client, group).await? == NodeState::Pending
+            && deleting
         {
             return Ok(NodeState::Pending);
         }
@@ -106,7 +107,7 @@ impl PruneDnsReconciler {
                 state.drain_until = 0;
             }
         }
-        if DnsState::sync(&mut states, client, group).await? == NodeState::Pending {
+        if DnsState::sync(&mut states, client, group).await? == NodeState::Pending && deleting {
             return Ok(NodeState::Pending);
         }
         states
