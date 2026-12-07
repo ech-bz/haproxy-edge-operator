@@ -152,14 +152,6 @@ impl Provider for Duckdns {
                 "DuckDNS API cannot publish HTTPS or other arbitrary DNS record types".into(),
             ));
         }
-        if ["A", "AAAA"]
-            .iter()
-            .any(|kind| records.record_values(None, &[kind]).len() > 1)
-        {
-            return Err(OperatorError::Config(
-                "DuckDNS supports one IPv4 and one IPv6 address per domain".into(),
-            ));
-        }
         Ok(())
     }
 
@@ -179,9 +171,18 @@ impl Provider for Duckdns {
         let target = &state.target;
         let records = &state.records;
         let zone = &target.zone;
-        let desired: BTreeMap<_, _> = ["A", "AAAA"]
-            .map(|kind| (kind, records.record_values(None, &[kind])))
-            .into();
+        let desired: BTreeMap<&str, BTreeSet<String>> = ["A", "AAAA"]
+            .into_iter()
+            .map(|kind| {
+                let value = records
+                    .record_values(None, &[kind])
+                    .into_iter()
+                    .next()
+                    .into_iter()
+                    .collect();
+                (kind, value)
+            })
+            .collect();
         let values = |entries: &[Entry]| {
             entries
                 .iter()

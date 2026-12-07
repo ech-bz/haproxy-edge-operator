@@ -80,6 +80,7 @@ impl EdgeNode {
             Err(kube::Error::Api(status)) if [400, 404, 409, 500].contains(&status.code) => {
                 return Ok(None);
             }
+            Err(kube::Error::UpgradeConnection(_)) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let result = timeout(Duration::from_secs(10), async {

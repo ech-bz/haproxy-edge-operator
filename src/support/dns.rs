@@ -59,6 +59,12 @@ pub(crate) enum DnsProvider {
     Uns(String),
 }
 
+impl DnsProvider {
+    pub(crate) fn supports_https_records(&self) -> bool {
+        matches!(self, Self::Api(config) if config.provider != "duckdns")
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct DnsTarget {
     pub(crate) zone: String,

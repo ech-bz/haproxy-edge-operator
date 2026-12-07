@@ -3,7 +3,7 @@ use crate::{
     error::{OperatorError, Result},
     support::{
         components::{BundleComponent, EchComponent},
-        dns::{DnsProvider, DnsState, RecordSet},
+        dns::{DnsState, RecordSet},
         haproxy::EchConfig,
     },
 };
@@ -58,7 +58,7 @@ impl Reconciler for DnsReconciler {
                 if let Some(ech) = domains
                     .get(&state.target.domain)
                     .and_then(|cover| configs.get(cover))
-                    .filter(|_| matches!(state.target.provider, DnsProvider::Api(_)))
+                    .filter(|_| state.target.provider.supports_https_records())
                 {
                     entries.push(RecordSet {
                         kind: "HTTPS".into(),
