@@ -52,6 +52,11 @@ spec:
                         type: string
                         minLength: 1
                         description: ICANN cover domain registered in DomainClaim. The operator manages ECH keys, addresses and the cover certificate automatically.
+                      responseHeaders:
+                        type: object
+                        description: Literal HTTP response headers for all domains in this host block, including redirects and errors after HAProxy identifies the host. An empty value removes the header.
+                        additionalProperties:
+                          type: string
                       routes:
                         type: array
                         items:

@@ -74,6 +74,21 @@ impl Reconciler for ValidateReconciler {
             }
         }
         for host in hosts {
+            let mut response_headers = BTreeSet::new();
+            for (name, value) in host.response_headers.iter().flatten() {
+                if http::HeaderName::from_bytes(name.as_bytes()).is_err()
+                    || !response_headers.insert(name.to_ascii_lowercase())
+                {
+                    return Err(OperatorError::Config(format!(
+                        "invalid or duplicate response header {name}"
+                    )));
+                }
+                if value.chars().any(char::is_control) {
+                    return Err(OperatorError::Config(format!(
+                        "control character in response header {name}"
+                    )));
+                }
+            }
             let mut paths = BTreeSet::new();
             for route in host.routes.iter().flatten() {
                 if !route.path_prefix.starts_with('/')

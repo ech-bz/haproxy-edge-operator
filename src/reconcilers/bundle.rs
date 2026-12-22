@@ -103,7 +103,7 @@ impl Reconciler for BundleReconciler {
         if !has_exact && !host_acls.is_empty() {
             host_acls.push_str("  acl exact_host always_false\n");
         }
-        let routing = |tls: bool, ip: &str| {
+        let host_rules = |ip: &str| {
             let mut rules = host_acls.clone();
             if uns_host.is_some() {
                 writeln!(
@@ -113,6 +113,46 @@ impl Reconciler for BundleReconciler {
                 )
                 .unwrap();
             }
+            for (index, host) in group.spec.hosts.iter().enumerate() {
+                let Some(headers) = host.response_headers.as_ref().filter(|map| !map.is_empty())
+                else {
+                    continue;
+                };
+                let condition = conditions[index]
+                    .iter()
+                    .map(|condition| {
+                        if condition == "node_ip_host" {
+                            "node_ip_host !exact_host"
+                        } else {
+                            condition.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                writeln!(
+                    rules,
+                    "  http-request set-var(txn.ingress_host) int({index}) if {condition}"
+                )
+                .unwrap();
+                for (name, value) in headers {
+                    let name = quote(name);
+                    let action = if value.is_empty() {
+                        format!("del-header {name}")
+                    } else {
+                        let value = literal(value).replace("@BUNDLE@", r"\x40BUNDLE@");
+                        format!("set-header {name} {value}")
+                    };
+                    writeln!(
+                        rules,
+                        "  http-after-response {action} if {{ var(txn.ingress_host) -m int {index} }}"
+                    )
+                    .unwrap();
+                }
+            }
+            rules
+        };
+        let routing = |tls: bool| {
+            let mut rules = String::new();
             for (index, (host, route)) in routes.iter().enumerate() {
                 let backend = if tls || route.redirect.is_some() {
                     format!("route_{index}")
@@ -221,6 +261,8 @@ frontend http
   bind {ip}:80
 "
             );
+            let host_rules = host_rules(&ip);
+            config.push_str(&host_rules);
             let mut backends = String::new();
             let mut index = 0;
             for ingress in &solvers {
@@ -284,7 +326,7 @@ frontend http
                     }
                 }
             }
-            config.push_str(&routing(false, &ip));
+            config.push_str(&routing(false));
             config.push_str(&backends);
             for (index, (_, route)) in routes.iter().enumerate() {
                 if let Some(redirect) = &route.redirect {
@@ -332,6 +374,7 @@ frontend http
                 writeln!(config,
                     "\nfrontend https\n  bind {ip}:443 ssl crt-list @BUNDLE@/crt-list alpn h2,http/1.1{ech}",
                 ).unwrap();
+                config.push_str(&host_rules);
                 let trusted = group
                     .spec
                     .forwarded_trusted_ips
@@ -371,7 +414,7 @@ frontend http
                 config.push_str(r#"  http-request set-header X-Forwarded-For "%[req.hdr(X-Forwarded-For)], %[src]" if { req.hdr(X-Forwarded-For) -m found }
   http-request set-header X-Forwarded-For %[src] unless { req.hdr(X-Forwarded-For) -m found }
 "#);
-                config.push_str(&routing(true, &ip));
+                config.push_str(&routing(true));
                 for (index, (_, route)) in routes.iter().enumerate() {
                     let Some(url) = &route.url else {
                         continue;
