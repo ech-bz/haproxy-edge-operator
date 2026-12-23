@@ -46,6 +46,17 @@ impl Reconciler for BundleReconciler {
         let mut ech_keys = None;
         let covers = group.ech_covers()?;
         let uns_host = group.uns_host()?;
+        let gate = group
+            .spec
+            .access_gate
+            .as_ref()
+            .map(|gate| -> Result<_> {
+                Ok((
+                    DomainName::new(&gate.hostname)?.0,
+                    BackendUrl::new(&gate.backend)?.0,
+                ))
+            })
+            .transpose()?;
         let mut host_acls = String::new();
         let mut has_exact = false;
         let mut conditions = Vec::new();
@@ -106,12 +117,21 @@ impl Reconciler for BundleReconciler {
         let host_rules = |ip: &str| {
             let mut rules = host_acls.clone();
             if uns_host.is_some() {
-                writeln!(
-                    rules,
-                    "  acl node_ip_host req.hdr(host),field(1,:) -i -- {}",
-                    quote(ip)
-                )
-                .unwrap();
+                if ip.starts_with('[') {
+                    writeln!(
+                        rules,
+                        "  acl node_ip_host req.hdr(host) -m reg -i -- {}",
+                        quote(&format!("^{}(:[0-9]+)?$", regex::escape(ip)))
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        rules,
+                        "  acl node_ip_host req.hdr(host),field(1,:) -i -- {}",
+                        quote(ip)
+                    )
+                    .unwrap();
+                }
             }
             for (index, host) in group.spec.hosts.iter().enumerate() {
                 let Some(headers) = host.response_headers.as_ref().filter(|map| !map.is_empty())
@@ -151,6 +171,12 @@ impl Reconciler for BundleReconciler {
             }
             rules
         };
+        let gate_hosts = conditions
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" or ");
         let routing = |tls: bool| {
             let mut rules = String::new();
             for (index, (host, route)) in routes.iter().enumerate() {
@@ -239,9 +265,18 @@ impl Reconciler for BundleReconciler {
             } else {
                 ""
             };
+            let gate_globals = if gate.is_some() {
+                data.insert(
+                    "access-gate.lua".into(),
+                    ByteString(include_bytes!("../support/access_gate.lua").to_vec()),
+                );
+                "  lua-load @BUNDLE@/access-gate.lua\n  httpclient.resolvers.id kubernetes\n  httpclient.retries 0\n  httpclient.timeout.connect 2s\n"
+            } else {
+                ""
+            };
             let mut config = format!(
                 r"global
-{experimental}  user root
+{experimental}{gate_globals}  user root
   log stdout format raw local0
   maxconn 10000
 
@@ -325,6 +360,12 @@ frontend http
                         index += 1;
                     }
                 }
+            }
+            if gate.is_some() {
+                writeln!(config, "  use_backend access_gate_https if {gate_hosts}").unwrap();
+                backends.push_str(
+                    "\nbackend access_gate_https\n  http-request redirect scheme https code 308\n",
+                );
             }
             config.push_str(&routing(false));
             config.push_str(&backends);
@@ -414,7 +455,55 @@ frontend http
                 config.push_str(r#"  http-request set-header X-Forwarded-For "%[req.hdr(X-Forwarded-For)], %[src]" if { req.hdr(X-Forwarded-For) -m found }
   http-request set-header X-Forwarded-For %[src] unless { req.hdr(X-Forwarded-For) -m found }
 "#);
-                config.push_str(&routing(true));
+                if let Some((hostname, url)) = &gate {
+                    let endpoint = quote(&format!("http://{}/authorize", url.authority().unwrap()));
+                    let audience =
+                        quote(&group.uid().ok_or_else(|| {
+                            OperatorError::Config("IngressGroup has no UID".into())
+                        })?);
+                    let host = url.host().unwrap();
+                    let port = url.port_u16().unwrap_or(80);
+                    writeln!(
+                        config,
+                        r#"  http-request deny deny_status 400 unless {{ req.hdr_cnt(host) eq 1 }}
+  http-request set-var(txn.ech_gate_host) bool(true) if {gate_hosts}
+  acl ech_gate_host var(txn.ech_gate_host) -m bool
+  acl ech_gate_page_host req.hdr(host),field(1,:) -i -- "{hostname}" "{hostname}."
+  acl ech_gate_page path -m str /_ech_gate/challenge
+  acl ech_gate_internal path -m str /_ech_gate/callback /_ech_gate/client /_ech_gate/session
+  http-request set-var(txn.ech_gate_required) bool(true) if ech_gate_host !ech_gate_internal !ech_gate_page_host or ech_gate_host !ech_gate_internal !ech_gate_page
+  acl ech_gate_required var(txn.ech_gate_required) -m bool
+  http-request lua.ech_gate_preflight if ech_gate_host METH_OPTIONS
+  http-request lua.ech_gate_authorize {endpoint} {audience} "{hostname}" if ech_gate_required
+  http-request deny deny_status 503 if ech_gate_required !{{ var(txn.ech_gate_allowed) -m bool }}
+  use_backend access_gate if ech_gate_host ech_gate_internal or ech_gate_host ech_gate_page_host ech_gate_page"#
+                    )
+                    .unwrap();
+                    config.push_str(&routing(true));
+                    writeln!(
+                        config,
+                        r#"
+backend access_gate
+  http-request set-header X-Ech-Gate-Host %[req.hdr(host)]
+  http-request set-header X-Ech-Gate-Verification-Host "{hostname}"
+  http-request set-header X-Ech-Gate-Audience {audience}
+  http-request set-header X-Ech-Gate-Flow %[req.cook(__Host-ech_gate_flow)]
+  http-request set-header X-Ech-Gate-Session %[req.cook(__Host-ech_gate)]
+  http-request set-header X-Ech-Gate-Client-Session %[req.cook(__Host-ech_gate_client)]
+  http-request set-header X-Ech-Gate-Verified %[req.cook(__Host-ech_gate_verified)]
+  http-request set-header X-Ech-Gate-Verified-Client %[req.cook(__Host-ech_gate_verified_client)]
+  http-request del-header Cookie
+  http-request del-header Authorization
+  http-request del-header X-Forwarded-For
+  http-request del-header X-Real-IP
+  http-request del-header Forwarded
+  http-request del-header CF-Connecting-IP
+  server gate {host}:{port} resolvers kubernetes init-addr last,libc,none"#
+                    )
+                    .unwrap();
+                } else {
+                    config.push_str(&routing(true));
+                }
                 for (index, (_, route)) in routes.iter().enumerate() {
                     let Some(url) = &route.url else {
                         continue;

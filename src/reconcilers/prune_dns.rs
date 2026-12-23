@@ -38,9 +38,9 @@ impl PruneDnsReconciler {
                 state.target = target.clone();
             }
         }
-        if states.iter().any(|state| !state.synced || state.draining)
+        if deleting
+            && states.iter().any(|state| !state.synced || state.draining)
             && DnsState::sync(&mut states, client, group).await? == NodeState::Pending
-            && deleting
         {
             return Ok(NodeState::Pending);
         }

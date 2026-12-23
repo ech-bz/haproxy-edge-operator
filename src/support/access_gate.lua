@@ -1,0 +1,122 @@
+local gate_cookies = {
+    ["__Host-ech_gate"] = true,
+    ["__Host-ech_gate_flow"] = true,
+    ["__Host-ech_gate_client"] = true,
+    ["__Host-ech_gate_verified"] = true,
+    ["__Host-ech_gate_verified_client"] = true,
+}
+
+local function strip_gate_cookies(txn)
+    local cookies = txn.http:req_get_headers()["cookie"]
+    if not cookies then
+        return
+    end
+    txn.http:req_del_header("cookie")
+    for index = 0, #cookies do
+        local header = cookies[index]
+        if header then
+            local keep = {}
+            for entry in header:gmatch("[^;]+") do
+                local name = entry:match("^%s*([^%s=]+)%s*=")
+                if not gate_cookies[name] then
+                    keep[#keep + 1] = entry:match("^%s*(.-)%s*$")
+                end
+            end
+            if #keep > 0 then
+                txn.http:req_add_header("cookie", table.concat(keep, "; "))
+            end
+        end
+    end
+end
+
+local function cors(txn, headers)
+    local origin = txn.f:req_hdr("origin")
+    if not origin then
+        return false
+    end
+    if not origin:match("^https://") then
+        local authority = origin:match("^http://([^/]+)$")
+        local host = authority and authority:gsub(":%d+$", "")
+        if host ~= "localhost" and host ~= "127.0.0.1" and host ~= "[::1]" then
+            return false
+        end
+    end
+    headers["access-control-allow-origin"] = { origin }
+    headers["access-control-allow-credentials"] = { "true" }
+    headers["vary"] = { "Origin" }
+    return true
+end
+
+local function preflight(txn)
+    local method = txn.f:req_hdr("access-control-request-method")
+    local headers = { ["cache-control"] = { "no-store" } }
+    if not method or not cors(txn, headers) then
+        return
+    end
+    headers["access-control-allow-methods"] = { method }
+    headers["vary"] = { "Origin, Access-Control-Request-Method, Access-Control-Request-Headers" }
+    local requested = txn.f:req_hdr("access-control-request-headers")
+    if requested then
+        headers["access-control-allow-headers"] = { requested }
+    end
+    txn:done(txn:reply({ status = 204, headers = headers }))
+end
+
+local function authorize(txn, endpoint, audience, verification_host)
+    local headers = {
+        ["x-ech-gate-host"] = { txn.sf:req_hdr("host") },
+        ["x-ech-gate-verification-host"] = { verification_host },
+        ["x-ech-gate-audience"] = { audience },
+        ["x-ech-gate-path"] = { txn.sf:pathq() },
+        ["x-ech-gate-method"] = { txn.sf:method() },
+        ["x-ech-gate-session"] = { txn.sf:req_cook("__Host-ech_gate") or "" },
+        ["x-ech-gate-client-session"] = { txn.sf:req_cook("__Host-ech_gate_client") or "" },
+    }
+    local origin = txn.f:req_hdr("origin")
+    if origin then
+        headers["origin"] = { origin }
+    end
+    local mode = txn.f:req_hdr("sec-fetch-mode")
+    if mode then
+        headers["x-ech-gate-mode"] = { mode }
+    end
+    local client = core.httpclient()
+    local response = client:get({ url = endpoint, headers = headers, timeout = 2000 })
+    if response and response.status == 204 then
+        strip_gate_cookies(txn)
+        txn:set_var("txn.ech_gate_allowed", true)
+        return
+    end
+    if response and response.status == 303 and response.headers["location"] then
+        txn:done(txn:reply({
+            status = 303,
+            headers = {
+                ["location"] = response.headers["location"],
+                ["set-cookie"] = response.headers["set-cookie"],
+                ["cache-control"] = { "no-store" },
+                ["referrer-policy"] = { "no-referrer" },
+            },
+        }))
+        return
+    end
+    local status = response and response.status
+    if status ~= 400 and status ~= 403 then
+        status = 503
+    end
+    local reply_headers = { ["cache-control"] = { "no-store" }, ["content-type"] = { "text/plain" } }
+    cors(txn, reply_headers)
+    if status == 403 then
+        reply_headers["x-ech-gate"] = { "required" }
+        reply_headers["access-control-expose-headers"] = { "X-Ech-Gate" }
+    end
+    txn:done(txn:reply({
+        status = status,
+        headers = reply_headers,
+        body = status == 403 and "Verify access before using this relay."
+            or status == 400 and "Invalid access request."
+            or "Access verification is temporarily unavailable.",
+    }))
+end
+
+core.register_action("ech_gate_preflight", { "http-req" }, preflight, 0)
+core.register_action("ech_gate_authorize", { "http-req" }, authorize, 3)

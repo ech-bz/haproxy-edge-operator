@@ -59,6 +59,26 @@ impl Reconciler for ValidateReconciler {
                 }
             }
         }
+        if let Some(gate) = &group.spec.access_gate {
+            let hostname = DomainName::new(&gate.hostname)?.0;
+            if DomainName::is_uns(&hostname)
+                || hostname.starts_with("*.")
+                || !seen_domains.contains(&hostname)
+            {
+                return Err(OperatorError::Config(
+                    "accessGate.hostname must be an exact ICANN domain in this group".into(),
+                ));
+            }
+            let BackendUrl(url) = BackendUrl::new(&gate.backend)?;
+            if url.scheme_str() != Some("http")
+                || url.path() != "/"
+                || !DomainName::is_valid(url.host().unwrap())
+            {
+                return Err(OperatorError::Config(
+                    "accessGate.backend requires an HTTP Service URL without a path".into(),
+                ));
+            }
+        }
         for trusted in group
             .spec
             .forwarded_trusted_ips

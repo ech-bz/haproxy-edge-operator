@@ -42,17 +42,20 @@ impl Duckdns {
         }))
     }
 
-    async fn request(&self, body: Value) -> Result<()> {
+    async fn request(&self, zone: &str, body: Value) -> Result<()> {
+        let domain = zone.strip_suffix(".duckdns.org").unwrap();
         let request = self
             .client
             .get("https://www.duckdns.org/update")
-            .query(&[("token", &self.credentials.token)])
+            .query(&[("domains", domain), ("token", self.credentials.token.as_str())])
             .query(&body);
         let bytes = Http::send("DuckDNS", &Method::GET, request, &[])
             .await?
             .unwrap();
         if bytes.trim_ascii() != b"OK" {
-            return Err(OperatorError::Config("DuckDNS rejected update".into()));
+            return Err(OperatorError::Config(format!(
+                "DuckDNS rejected update for {zone}"
+            )));
         }
         Ok(())
     }
@@ -257,7 +260,6 @@ impl Provider for Duckdns {
         let marker = &plan.changes[0];
         let addresses = &plan.changes[1..];
         let publishing = !marker.record.values.is_empty();
-        let domain = zone.strip_suffix(".duckdns.org").unwrap();
         let values = |entries: &[Entry]| {
             entries
                 .iter()
@@ -267,8 +269,7 @@ impl Provider for Duckdns {
         let mut ttl = plan.ttl;
         if publishing && marker.current.is_empty() {
             let owner: String = serde_json::from_str(marker.record.values.first().unwrap())?;
-            self.request(json!({"domains": domain, "txt": owner}))
-                .await?;
+            self.request(zone, json!({"txt": owner})).await?;
             if values(&self.read(zone, "", "TXT").await?) != marker.record.values {
                 return Ok((NodeState::Pending, ttl));
             }
@@ -281,11 +282,10 @@ impl Provider for Duckdns {
                 .iter()
                 .any(|change| !change.current.is_empty() && change.record.values.is_empty())
             {
-                self.request(json!({"domains": domain, "clear": true}))
-                    .await?;
+                self.request(zone, json!({"clear": true})).await?;
             }
             if publishing {
-                let mut update = json!({"domains": domain});
+                let mut update = json!({});
                 for change in addresses {
                     if let Some(address) = change.record.values.first() {
                         let parameter = if change.record.kind == "A" {
@@ -296,7 +296,7 @@ impl Provider for Duckdns {
                         update[parameter] = json!(address);
                     }
                 }
-                self.request(update).await?;
+                self.request(zone, update).await?;
             }
         }
         let mut outcome = NodeState::Ready;
@@ -308,7 +308,7 @@ impl Provider for Duckdns {
             }
         }
         if outcome == NodeState::Ready && !publishing && !marker.current.is_empty() {
-            self.request(json!({"domains": domain, "txt": "", "clear": true}))
+            self.request(zone, json!({"txt": "", "clear": true}))
                 .await?;
             if !self.read(zone, "", "TXT").await?.is_empty() {
                 outcome = NodeState::Pending;

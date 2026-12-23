@@ -29,6 +29,16 @@ spec:
               type: object
               required: [hosts]
               properties:
+                accessGate:
+                  type: object
+                  required: [backend, hostname]
+                  properties:
+                    backend:
+                      type: string
+                      description: Internal HTTP URL of the access gate Service.
+                    hostname:
+                      type: string
+                      description: Exact domain in this group where the access gate serves its challenge page.
                 forwardedTrustedIps:
                   type: array
                   description: Peers allowed to supply X-Forwarded-For for this group's entrypoints.
