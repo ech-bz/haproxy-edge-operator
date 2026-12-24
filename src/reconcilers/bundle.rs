@@ -563,11 +563,6 @@ backend access_gate
                         )
                         .unwrap();
                     }
-                    if route.forward_gate_denied == Some(true) {
-                        config.push_str(
-                            "  http-request set-var(txn.ech_gate_forward_denied) bool(true)\n",
-                        );
-                    }
                     config.push_str(&gate_rules);
                     writeln!(
                         config,

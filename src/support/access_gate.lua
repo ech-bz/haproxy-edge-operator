@@ -86,20 +86,15 @@ local function authorize(txn, endpoint, audience, verification_host)
     local client = core.httpclient()
     local response = client:get({ url = endpoint, headers = headers, timeout = 2000 })
     local status = response and response.status
-    local forward_denial = status == 403 and txn:get_var("txn.ech_gate_forward_denied")
-    if status == 204 or forward_denial then
+    if status == 204 then
         strip_gate_cookies(txn)
         if gate_authorization then
             txn.http:req_del_header("authorization")
         end
-        if forward_denial then
-            txn.http:req_set_header("x-ech-gate-denied", "true")
-        else
-            local verification = response.headers["x-ech-gate-verification"]
-            local proof = verification and (verification[0] or verification[1])
-            if proof then
-                txn.http:req_set_header("x-ech-gate-verification", proof)
-            end
+        local verification = response.headers["x-ech-gate-verification"]
+        local proof = verification and (verification[0] or verification[1])
+        if proof then
+            txn.http:req_set_header("x-ech-gate-verification", proof)
         end
         txn:set_var("txn.ech_gate_forward", true)
         return
