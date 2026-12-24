@@ -39,6 +39,18 @@ spec:
                     hostname:
                       type: string
                       description: Exact domain in this group where the access gate serves its challenge page.
+                    routes:
+                      type: array
+                      minItems: 1
+                      description: Exact upstream methods and paths to protect. When omitted, all routes require verification.
+                      items:
+                        type: object
+                        required: [method, path]
+                        properties:
+                          method:
+                            type: string
+                          path:
+                            type: string
                 forwardedTrustedIps:
                   type: array
                   description: Peers allowed to supply X-Forwarded-For for this group's entrypoints.
@@ -75,8 +87,8 @@ spec:
                           x-kubernetes-validations:
                             - rule: "has(self.url) != has(self.redirect)"
                               message: Exactly one of url or redirect is required
-                            - rule: "!has(self.redirect) || (!has(self.stripPrefix) && !has(self.headers))"
-                              message: stripPrefix and headers apply only to proxy routes
+                            - rule: "!has(self.redirect) || (!has(self.stripPrefix) && !has(self.headers) && !has(self.forwardGateDenied))"
+                              message: stripPrefix, headers and forwardGateDenied apply only to proxy routes
                           properties:
                             pathPrefix:
                               type: string
@@ -107,6 +119,9 @@ spec:
                             stripPrefix:
                               type: boolean
                               description: When true, pathPrefix is removed before forwarding to the backend.
+                            forwardGateDenied:
+                              type: boolean
+                              description: Forward access gate denials with X-Ech-Gate-Denied so this upstream can return its own 403 response.
                             headers:
                               type: object
                               minProperties: 1

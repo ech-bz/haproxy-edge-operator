@@ -54,6 +54,7 @@ impl Reconciler for BundleReconciler {
                 Ok((
                     DomainName::new(&gate.hostname)?.0,
                     BackendUrl::new(&gate.backend)?.0,
+                    gate.routes.as_deref(),
                 ))
             })
             .transpose()?;
@@ -455,7 +456,8 @@ frontend http
                 config.push_str(r#"  http-request set-header X-Forwarded-For "%[req.hdr(X-Forwarded-For)], %[src]" if { req.hdr(X-Forwarded-For) -m found }
   http-request set-header X-Forwarded-For %[src] unless { req.hdr(X-Forwarded-For) -m found }
 "#);
-                if let Some((hostname, url)) = &gate {
+                let mut gate_rules = String::new();
+                if let Some((hostname, url, gate_routes)) = &gate {
                     let endpoint = quote(&format!("http://{}/authorize", url.authority().unwrap()));
                     let audience =
                         quote(&group.uid().ok_or_else(|| {
@@ -466,19 +468,47 @@ frontend http
                     writeln!(
                         config,
                         r#"  http-request deny deny_status 400 unless {{ req.hdr_cnt(host) eq 1 }}
+  http-request del-header X-Ech-Gate-Verification
+  http-request del-header X-Ech-Gate-Denied
   http-request set-var(txn.ech_gate_host) bool(true) if {gate_hosts}
   acl ech_gate_host var(txn.ech_gate_host) -m bool
   acl ech_gate_page_host req.hdr(host),field(1,:) -i -- "{hostname}" "{hostname}."
   acl ech_gate_page path -m str /_ech_gate/challenge
-  acl ech_gate_internal path -m str /_ech_gate/callback /_ech_gate/client /_ech_gate/session
-  http-request set-var(txn.ech_gate_required) bool(true) if ech_gate_host !ech_gate_internal !ech_gate_page_host or ech_gate_host !ech_gate_internal !ech_gate_page
+  acl ech_gate_internal path -m str /_ech_gate/callback /_ech_gate/client /_ech_gate/session"#
+                    )
+                    .unwrap();
+                    if let Some(routes) = gate_routes {
+                        for (index, route) in routes.iter().enumerate() {
+                            let path = quote(&route.path);
+                            let method = quote(&route.method);
+                            writeln!(
+                                gate_rules,
+                                r#"  acl ech_gate_path_{index} path,url_dec -m str -- {path}
+  http-request set-var(txn.ech_gate_required) bool(true) if ech_gate_path_{index} {{ method -m str -- {method} }}
+  http-request lua.ech_gate_preflight if METH_OPTIONS ech_gate_path_{index} {{ req.hdr(Access-Control-Request-Method) -m str -- {method} }}"#
+                            )
+                            .unwrap();
+                        }
+                        writeln!(
+                            gate_rules,
+                            r#"  acl ech_gate_required var(txn.ech_gate_required) -m bool
+  http-request lua.ech_gate_authorize {endpoint} {audience} "{hostname}" if ech_gate_required
+  http-request deny deny_status 503 if ech_gate_required !{{ var(txn.ech_gate_forward) -m bool }}"#
+                        )
+                        .unwrap();
+                        config.push_str("  http-request lua.ech_gate_preflight if ech_gate_host METH_OPTIONS ech_gate_internal\n");
+                    } else {
+                        writeln!(
+                            config,
+                            r#"  http-request set-var(txn.ech_gate_required) bool(true) if ech_gate_host !ech_gate_internal !ech_gate_page_host or ech_gate_host !ech_gate_internal !ech_gate_page
   acl ech_gate_required var(txn.ech_gate_required) -m bool
   http-request lua.ech_gate_preflight if ech_gate_host METH_OPTIONS
   http-request lua.ech_gate_authorize {endpoint} {audience} "{hostname}" if ech_gate_required
-  http-request deny deny_status 503 if ech_gate_required !{{ var(txn.ech_gate_allowed) -m bool }}
-  use_backend access_gate if ech_gate_host ech_gate_internal or ech_gate_host ech_gate_page_host ech_gate_page"#
-                    )
-                    .unwrap();
+  http-request deny deny_status 503 if ech_gate_required !{{ var(txn.ech_gate_forward) -m bool }}"#
+                        )
+                        .unwrap();
+                    }
+                    config.push_str("  use_backend access_gate if ech_gate_host ech_gate_internal or ech_gate_host ech_gate_page_host ech_gate_page\n");
                     config.push_str(&routing(true));
                     writeln!(
                         config,
@@ -487,11 +517,6 @@ backend access_gate
   http-request set-header X-Ech-Gate-Host %[req.hdr(host)]
   http-request set-header X-Ech-Gate-Verification-Host "{hostname}"
   http-request set-header X-Ech-Gate-Audience {audience}
-  http-request set-header X-Ech-Gate-Flow %[req.cook(__Host-ech_gate_flow)]
-  http-request set-header X-Ech-Gate-Session %[req.cook(__Host-ech_gate)]
-  http-request set-header X-Ech-Gate-Client-Session %[req.cook(__Host-ech_gate_client)]
-  http-request set-header X-Ech-Gate-Verified %[req.cook(__Host-ech_gate_verified)]
-  http-request set-header X-Ech-Gate-Verified-Client %[req.cook(__Host-ech_gate_verified_client)]
   http-request del-header Cookie
   http-request del-header Authorization
   http-request del-header X-Forwarded-For
@@ -529,12 +554,6 @@ backend access_gate
                         )
                         .unwrap();
                     }
-                    writeln!(
-                        config,
-                        "  http-request set-header Host {}",
-                        literal(url.authority().unwrap().as_str())
-                    )
-                    .unwrap();
                     let path = url.path().trim_end_matches('/');
                     if !path.is_empty() {
                         writeln!(
@@ -544,6 +563,18 @@ backend access_gate
                         )
                         .unwrap();
                     }
+                    if route.forward_gate_denied == Some(true) {
+                        config.push_str(
+                            "  http-request set-var(txn.ech_gate_forward_denied) bool(true)\n",
+                        );
+                    }
+                    config.push_str(&gate_rules);
+                    writeln!(
+                        config,
+                        "  http-request set-header Host {}",
+                        literal(url.authority().unwrap().as_str())
+                    )
+                    .unwrap();
                     for (name, template) in route.headers.iter().flatten() {
                         let mut value = String::new();
                         for part in HeaderTemplate::new(template)?.parts {

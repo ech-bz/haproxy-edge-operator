@@ -69,9 +69,12 @@ local function authorize(txn, endpoint, audience, verification_host)
         ["x-ech-gate-audience"] = { audience },
         ["x-ech-gate-path"] = { txn.sf:pathq() },
         ["x-ech-gate-method"] = { txn.sf:method() },
-        ["x-ech-gate-session"] = { txn.sf:req_cook("__Host-ech_gate") or "" },
-        ["x-ech-gate-client-session"] = { txn.sf:req_cook("__Host-ech_gate_client") or "" },
     }
+    local authorization = txn.f:req_hdr("authorization")
+    local gate_authorization = authorization and authorization:match("^EchGate ")
+    if gate_authorization then
+        headers["authorization"] = { authorization }
+    end
     local origin = txn.f:req_hdr("origin")
     if origin then
         headers["origin"] = { origin }
@@ -82,9 +85,23 @@ local function authorize(txn, endpoint, audience, verification_host)
     end
     local client = core.httpclient()
     local response = client:get({ url = endpoint, headers = headers, timeout = 2000 })
-    if response and response.status == 204 then
+    local status = response and response.status
+    local forward_denial = status == 403 and txn:get_var("txn.ech_gate_forward_denied")
+    if status == 204 or forward_denial then
         strip_gate_cookies(txn)
-        txn:set_var("txn.ech_gate_allowed", true)
+        if gate_authorization then
+            txn.http:req_del_header("authorization")
+        end
+        if forward_denial then
+            txn.http:req_set_header("x-ech-gate-denied", "true")
+        else
+            local verification = response.headers["x-ech-gate-verification"]
+            local proof = verification and (verification[0] or verification[1])
+            if proof then
+                txn.http:req_set_header("x-ech-gate-verification", proof)
+            end
+        end
+        txn:set_var("txn.ech_gate_forward", true)
         return
     end
     if response and response.status == 303 and response.headers["location"] then
@@ -99,7 +116,6 @@ local function authorize(txn, endpoint, audience, verification_host)
         }))
         return
     end
-    local status = response and response.status
     if status ~= 400 and status ~= 403 then
         status = 503
     end

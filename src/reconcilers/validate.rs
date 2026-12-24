@@ -78,6 +78,24 @@ impl Reconciler for ValidateReconciler {
                     "accessGate.backend requires an HTTP Service URL without a path".into(),
                 ));
             }
+            if let Some(routes) = &gate.routes {
+                let mut seen = BTreeSet::new();
+                if routes.is_empty()
+                    || routes.iter().any(|route| {
+                        route.method.is_empty()
+                            || !route.method.bytes().all(|byte| byte.is_ascii_uppercase())
+                            || !route.path.starts_with('/')
+                            || route.path.len() > 2048
+                            || route.path.parse::<http::uri::PathAndQuery>().is_err()
+                            || route.path.contains(['?', '#', '%', '\\'])
+                            || !seen.insert((&route.method, &route.path))
+                    })
+                {
+                    return Err(OperatorError::Config(
+                        "accessGate.routes requires unique uppercase methods and absolute paths without queries or percent escapes".into(),
+                    ));
+                }
+            }
         }
         for trusted in group
             .spec
@@ -111,6 +129,18 @@ impl Reconciler for ValidateReconciler {
             }
             let mut paths = BTreeSet::new();
             for route in host.routes.iter().flatten() {
+                if route.forward_gate_denied == Some(true)
+                    && group
+                        .spec
+                        .access_gate
+                        .as_ref()
+                        .and_then(|gate| gate.routes.as_ref())
+                        .is_none()
+                {
+                    return Err(OperatorError::Config(
+                        "forwardGateDenied requires accessGate.routes".into(),
+                    ));
+                }
                 if !route.path_prefix.starts_with('/')
                     || route.path_prefix.len() > 2048
                     || route
@@ -134,8 +164,9 @@ impl Reconciler for ValidateReconciler {
                             || !matches!(redirect.code.unwrap_or(308), 301 | 302 | 303 | 307 | 308)
                             || route.strip_prefix.is_some()
                             || route.headers.is_some()
+                            || route.forward_gate_denied.is_some()
                         {
-                            return Err(OperatorError::Config("redirect requires HTTP or HTTPS, a valid redirect code, and no stripPrefix or headers".into()));
+                            return Err(OperatorError::Config("redirect requires HTTP or HTTPS, a valid redirect code, and no proxy options".into()));
                         }
                     }
                     _ => {
