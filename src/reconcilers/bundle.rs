@@ -470,6 +470,7 @@ frontend http
                         r#"  http-request deny deny_status 400 unless {{ req.hdr_cnt(host) eq 1 }}
   http-request del-header X-Ech-Gate-Verification
   http-request del-header X-Ech-Gate-Denied
+  http-request del-header X-Ech-Gate-Client-IP
   http-request set-var(txn.ech_gate_host) bool(true) if {gate_hosts}
   acl ech_gate_host var(txn.ech_gate_host) -m bool
   acl ech_gate_page_host req.hdr(host),field(1,:) -i -- "{hostname}" "{hostname}."
@@ -517,6 +518,7 @@ backend access_gate
   http-request set-header X-Ech-Gate-Host %[req.hdr(host)]
   http-request set-header X-Ech-Gate-Verification-Host "{hostname}"
   http-request set-header X-Ech-Gate-Audience {audience}
+  http-request set-header X-Ech-Gate-Client-IP %[src]
   http-request del-header Cookie
   http-request del-header Authorization
   http-request del-header X-Forwarded-For

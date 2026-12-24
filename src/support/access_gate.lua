@@ -87,6 +87,7 @@ local function authorize(txn, endpoint, audience, verification_host)
         ["x-ech-gate-host"] = { txn.sf:req_hdr("host") },
         ["x-ech-gate-verification-host"] = { verification_host },
         ["x-ech-gate-audience"] = { audience },
+        ["x-ech-gate-client-ip"] = { txn.sf:src() },
         ["x-ech-gate-path"] = { txn.sf:pathq() },
         ["x-ech-gate-method"] = { txn.sf:method() },
     }
