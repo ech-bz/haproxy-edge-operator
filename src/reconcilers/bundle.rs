@@ -563,6 +563,11 @@ backend access_gate
                         )
                         .unwrap();
                     }
+                    if route.forward_unverified == Some(true) {
+                        config.push_str(
+                            "  http-request set-var(txn.ech_gate_forward_unverified) bool(true)\n",
+                        );
+                    }
                     config.push_str(&gate_rules);
                     writeln!(
                         config,

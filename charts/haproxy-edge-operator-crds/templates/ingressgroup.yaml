@@ -87,8 +87,8 @@ spec:
                           x-kubernetes-validations:
                             - rule: "has(self.url) != has(self.redirect)"
                               message: Exactly one of url or redirect is required
-                            - rule: "!has(self.redirect) || (!has(self.stripPrefix) && !has(self.headers))"
-                              message: stripPrefix and headers apply only to proxy routes
+                            - rule: "!has(self.redirect) || (!has(self.stripPrefix) && !has(self.headers) && !has(self.forwardUnverified))"
+                              message: stripPrefix, headers and forwardUnverified apply only to proxy routes
                           properties:
                             pathPrefix:
                               type: string
@@ -119,6 +119,9 @@ spec:
                             stripPrefix:
                               type: boolean
                               description: When true, pathPrefix is removed before forwarding to the backend.
+                            forwardUnverified:
+                              type: boolean
+                              description: Forward requests without verified access to this upstream. This requires accessGate.routes and delegates access decisions to the upstream for matched requests.
                             headers:
                               type: object
                               minProperties: 1

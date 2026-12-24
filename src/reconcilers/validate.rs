@@ -129,6 +129,18 @@ impl Reconciler for ValidateReconciler {
             }
             let mut paths = BTreeSet::new();
             for route in host.routes.iter().flatten() {
+                if route.forward_unverified == Some(true)
+                    && group
+                        .spec
+                        .access_gate
+                        .as_ref()
+                        .and_then(|gate| gate.routes.as_ref())
+                        .is_none()
+                {
+                    return Err(OperatorError::Config(
+                        "forwardUnverified requires accessGate.routes".into(),
+                    ));
+                }
                 if !route.path_prefix.starts_with('/')
                     || route.path_prefix.len() > 2048
                     || route
@@ -152,6 +164,7 @@ impl Reconciler for ValidateReconciler {
                             || !matches!(redirect.code.unwrap_or(308), 301 | 302 | 303 | 307 | 308)
                             || route.strip_prefix.is_some()
                             || route.headers.is_some()
+                            || route.forward_unverified.is_some()
                         {
                             return Err(OperatorError::Config("redirect requires HTTP or HTTPS, a valid redirect code, and no proxy options".into()));
                         }

@@ -62,7 +62,27 @@ local function preflight(txn)
     txn:done(txn:reply({ status = 204, headers = headers }))
 end
 
+local function forward(txn, gate_authorization, proof, forward_unverified)
+    strip_gate_cookies(txn)
+    if gate_authorization then
+        txn.http:req_del_header("authorization")
+    end
+    if proof then
+        txn.http:req_set_header("x-ech-gate-verification", proof)
+    elseif forward_unverified then
+        txn.http:req_set_header("x-ech-gate-denied", "true")
+    end
+    txn:set_var("txn.ech_gate_forward", true)
+end
+
 local function authorize(txn, endpoint, audience, verification_host)
+    local forward_unverified = txn:get_var("txn.ech_gate_forward_unverified")
+    local authorization = txn.f:req_hdr("authorization")
+    local gate_authorization = authorization and authorization:match("^EchGate ")
+    if forward_unverified and not gate_authorization then
+        forward(txn, gate_authorization, nil, forward_unverified)
+        return
+    end
     local headers = {
         ["x-ech-gate-host"] = { txn.sf:req_hdr("host") },
         ["x-ech-gate-verification-host"] = { verification_host },
@@ -70,8 +90,6 @@ local function authorize(txn, endpoint, audience, verification_host)
         ["x-ech-gate-path"] = { txn.sf:pathq() },
         ["x-ech-gate-method"] = { txn.sf:method() },
     }
-    local authorization = txn.f:req_hdr("authorization")
-    local gate_authorization = authorization and authorization:match("^EchGate ")
     if gate_authorization then
         headers["authorization"] = { authorization }
     end
@@ -86,17 +104,10 @@ local function authorize(txn, endpoint, audience, verification_host)
     local client = core.httpclient()
     local response = client:get({ url = endpoint, headers = headers, timeout = 2000 })
     local status = response and response.status
-    if status == 204 then
-        strip_gate_cookies(txn)
-        if gate_authorization then
-            txn.http:req_del_header("authorization")
-        end
-        local verification = response.headers["x-ech-gate-verification"]
+    if status == 204 or forward_unverified then
+        local verification = status == 204 and response.headers["x-ech-gate-verification"]
         local proof = verification and (verification[0] or verification[1])
-        if proof then
-            txn.http:req_set_header("x-ech-gate-verification", proof)
-        end
-        txn:set_var("txn.ech_gate_forward", true)
+        forward(txn, gate_authorization, proof, forward_unverified)
         return
     end
     if response and response.status == 303 and response.headers["location"] then
